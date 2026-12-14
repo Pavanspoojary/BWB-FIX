@@ -106,31 +106,42 @@ export function RepairWorkbench() {
     return false;
   }, []);
 
-  // Handle Stripe Checkout return (?session_id=...)
+  // Handle Stripe Checkout return (?session_id=...) and sync stored Lifetime keys on mount
   useEffect(() => {
+    checkStoredUnlock(fingerprint);
+
+    const onLicenseUpdated = () => {
+      checkStoredUnlock(fingerprint);
+    };
+    window.addEventListener('bwb:license-updated', onLicenseUpdated);
+
     const params = new URLSearchParams(window.location.search);
     const sessionId = params.get('session_id');
-    if (!sessionId) return;
-
-    fetch(`/api/unlock?session_id=${encodeURIComponent(sessionId)}`)
-      .then((r) => r.json())
-      .then((data) => {
-        if (data.plan === 'lifetime' && data.licenseKey) {
-          localStorage.setItem(LIFETIME_STORAGE_KEY, data.licenseKey);
-          setUnlocked(true);
-          setUnlockNotice(`Lifetime Unlimited unlocked. Save your key: ${data.licenseKey}`);
-        } else if (data.plan === 'single' && data.token && data.fingerprint) {
-          localStorage.setItem(`${SINGLE_TOKEN_PREFIX}${data.fingerprint}`, data.token);
-          if (data.fingerprint === fingerprint) {
+    if (sessionId) {
+      fetch(`/api/unlock?session_id=${encodeURIComponent(sessionId)}`)
+        .then((r) => r.json())
+        .then((data) => {
+          if (data.plan === 'lifetime' && data.licenseKey) {
+            localStorage.setItem(LIFETIME_STORAGE_KEY, data.licenseKey);
             setUnlocked(true);
+            setUnlockNotice(`Lifetime Unlimited unlocked. Save your key: ${data.licenseKey}`);
+          } else if (data.plan === 'single' && data.token && data.fingerprint) {
+            localStorage.setItem(`${SINGLE_TOKEN_PREFIX}${data.fingerprint}`, data.token);
+            if (data.fingerprint === fingerprint) {
+              setUnlocked(true);
+            }
+            setUnlockNotice('Payment confirmed. Re-select your video if needed to save the full file.');
           }
-          setUnlockNotice('Payment confirmed. Re-select your video if needed to save the full file.');
-        }
-      })
-      .catch(() => {
-        // Ignore transient verification errors on mount
-      });
-  }, [fingerprint]);
+        })
+        .catch(() => {
+          // Ignore transient verification errors on mount
+        });
+    }
+
+    return () => {
+      window.removeEventListener('bwb:license-updated', onLicenseUpdated);
+    };
+  }, [checkStoredUnlock, fingerprint]);
 
   const runRepair = useCallback(
     async (file: File, refFile: File | null, fp: string) => {
@@ -524,9 +535,16 @@ export function RepairWorkbench() {
         {unlockNotice && <div className="alert alert-ok">{unlockNotice}</div>}
 
         <div className="unlock-bar">
-          {unlocked && repairResult ? (
-            <button type="button" className="btn btn-primary" onClick={handleDownloadFull}>
-              Download full video — {repairResult.name}
+          {unlocked ? (
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!repairResult}
+              onClick={handleDownloadFull}
+            >
+              {repairResult
+                ? `Download full video — ${repairResult.name}`
+                : 'Select a corrupted video above to repair & download'}
             </button>
           ) : (
             <>

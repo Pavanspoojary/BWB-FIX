@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 
 function CheckIcon() {
@@ -16,6 +16,11 @@ export function PricingSection() {
   const [busy, setBusy] = useState(false);
   const [issuedKey, setIssuedKey] = useState('');
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    const saved = localStorage.getItem('bwb.lifetimeKey');
+    if (saved) setIssuedKey(saved);
+  }, []);
 
   const handleBuyLifetime = async () => {
     setBusy(true);
@@ -35,6 +40,7 @@ export function PricingSection() {
       if (data.mode === 'demo' && data.licenseKey) {
         localStorage.setItem('bwb.lifetimeKey', data.licenseKey);
         setIssuedKey(data.licenseKey);
+        window.dispatchEvent(new Event('bwb:license-updated'));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to start checkout.');
