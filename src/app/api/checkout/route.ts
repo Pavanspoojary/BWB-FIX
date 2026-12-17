@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import DodoPayments from 'dodopayments';
-import { signingConfigured, issueLifetimeLicenseKey, signSingleUnlockToken } from '@/lib/licensing';
+import { paymentsEnabled } from '@/lib/licensing';
 
 export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => null);
@@ -17,14 +17,9 @@ export async function POST(req: NextRequest) {
   const single = process.env.DODO_PRODUCT_SINGLE_ID;
   const lifetime = process.env.DODO_PRODUCT_LIFETIME_ID;
   const environment = process.env.DODO_PAYMENTS_ENVIRONMENT;
-  if (process.env.NODE_ENV === 'development' && !apiKey) {
-    return NextResponse.json(plan === 'single'
-      ? { mode: 'demo', plan, fingerprint, token: signSingleUnlockToken(fingerprint) }
-      : { mode: 'demo', plan, licenseKey: issueLifetimeLicenseKey() });
-  }
-  if (!signingConfigured() || !apiKey || !single || !lifetime || single === lifetime ||
+  if (!paymentsEnabled() || !apiKey || !single || !lifetime || single === lifetime ||
       (environment !== 'test_mode' && environment !== 'live_mode')) {
-    return NextResponse.json({ error: 'Checkout is not configured.' }, { status: 503 });
+    return NextResponse.json({ error: 'Purchases are unavailable until live payments are enabled.' }, { status: 503 });
   }
 
   try {

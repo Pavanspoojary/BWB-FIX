@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import DodoPayments from 'dodopayments';
-import { issueLifetimeLicenseKey, signSingleUnlockToken, signingConfigured, paidPlan } from '@/lib/licensing';
+import { issueLifetimeLicenseKey, signSingleUnlockToken, paymentsEnabled, paidPlan } from '@/lib/licensing';
 
 export async function GET(req: NextRequest) {
   const checkout = req.nextUrl.searchParams.get('checkout');
@@ -11,7 +11,7 @@ export async function GET(req: NextRequest) {
   }
   const apiKey = process.env.DODO_PAYMENTS_API_KEY;
   const environment = process.env.DODO_PAYMENTS_ENVIRONMENT;
-  if (!apiKey || !signingConfigured() || (environment !== 'test_mode' && environment !== 'live_mode')) {
+  if (!apiKey || !paymentsEnabled() || (environment !== 'test_mode' && environment !== 'live_mode')) {
     return NextResponse.json({ error: 'Payment verification unavailable.' }, { status: 503 });
   }
   const headers = { 'Cache-Control': 'private, no-store' };
@@ -34,7 +34,7 @@ export async function GET(req: NextRequest) {
     if (!Number.isFinite(purchased) || purchased + 7 * 86400000 <= Date.now()) {
       return NextResponse.json({ error: 'Single repair access expired.' }, { status: 410 });
     }
-    const token = signSingleUnlockToken(fingerprint, 7, purchased);
+    const token = signSingleUnlockToken(fingerprint, payment.payment_id, purchased);
     return NextResponse.json({ ok: true, plan, fingerprint, token }, { headers });
   } catch {
     return NextResponse.json({ error: 'Could not reach Dodo. Refresh to retry verification.' }, { status: 502 });

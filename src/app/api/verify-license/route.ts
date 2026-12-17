@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { signingConfigured, verifyLifetimeLicenseKey, verifySingleUnlockToken } from '@/lib/licensing';
+import { paymentsEnabled, verifyLifetimeLicenseKey, verifySingleUnlockToken } from '@/lib/licensing';
 
 export async function POST(req: NextRequest) {
   let body: { licenseKey?: string; token?: string; fingerprint?: string };
@@ -10,8 +10,8 @@ export async function POST(req: NextRequest) {
   }
 
   if (!body) return NextResponse.json({ valid: false }, { status: 400 });
-  if (process.env.NODE_ENV === 'production' && !signingConfigured()) {
-    return NextResponse.json({ error: 'Verification unavailable.' }, { status: 503 });
+  if (!paymentsEnabled()) {
+    return NextResponse.json({ valid: false, plan: null });
   }
   if (typeof body.licenseKey === 'string' && body.licenseKey.trim()) {
     const valid = verifyLifetimeLicenseKey(body.licenseKey);
