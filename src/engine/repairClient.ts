@@ -16,6 +16,7 @@ export interface DiagnosisResult {
 }
 
 export interface RepairResult {
+  previewDuration: number;
   blob: Blob;
   name: string;
   videoFrames: number;
@@ -117,5 +118,37 @@ export class VideoRepairClient {
       worker.addEventListener('error', handleError);
       worker.postMessage({ id, ...payload });
     });
+  }
+}
+
+export async function exportVideo(
+  file: File, reference: File | null, fingerprint: string,
+  credentials: { licenseKey: string } | { token: string | null }
+): Promise<Blob> {
+  const response = await fetch('/api/export', {
+    method: 'POST', cache: 'no-store', redirect: 'error',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fingerprint, ...credentials }),
+  });
+  if (!response.ok || !response.headers.get('Content-Type')?.startsWith('text/javascript')) {
+    const data = await response.json().catch(() => null);
+    throw new Error(data?.error || 'Could not authorize export. Please retry.');
+  }
+  const url = URL.createObjectURL(await response.blob());
+  let worker: Worker | undefined;
+  try {
+    worker = new Worker(url);
+    const instance = worker;
+    return await new Promise<Blob>((resolve, reject) => {
+      instance.onmessage = ({ data }) => {
+        if (data.blob instanceof Blob && data.blob.size) resolve(data.blob);
+        else reject(new Error(data.error || 'Export failed.'));
+      };
+      instance.onerror = () => reject(new Error('Export worker failed. Please retry.'));
+      instance.postMessage({ file, reference });
+    });
+  } finally {
+    worker?.terminate();
+    URL.revokeObjectURL(url);
   }
 }

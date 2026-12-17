@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 
-import { diagnose, repair } from './argano/repair.js';
+import { diagnose, preview } from './argano/repair.js';
 
 export type WorkerRequest =
   | { id: string; type: 'diagnose'; file: File }
@@ -16,7 +16,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     }
 
     if (msg.type === 'repair') {
-      const result = await repair(msg.file, {
+      const result = await preview(msg.file, {
         reference: msg.reference ?? undefined,
         fps: msg.fps,
         onProgress: (stage: string, fraction: number, detail: string) => {

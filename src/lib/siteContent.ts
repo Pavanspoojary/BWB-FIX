@@ -25,6 +25,14 @@ export const FAQ_ITEMS: FaqEntry[] = [
     q: 'What is included in Lifetime Unlimited ($39)?',
     a: 'Unlimited video repairs across all supported formats (MP4, MOV, M4V), all future repair engine updates, no subscriptions, and a personal use license.',
   },
+  {
+    q: 'Which files can I recover?',
+    a: 'Try a single-segment MP4, MOV or M4V recording with H.264 or H.265 video and optional AAC audio. This tool rebuilds a missing or damaged index. It cannot recreate missing footage, undo encryption or repair every damaged frame. Fragmented recordings, AVI, MKV, WebM, ProRes, AV1 and VP9 are unsupported. HEVC previews need browser and device support.',
+  },
+  {
+    q: 'Why is the preview shorter than my recording?',
+    a: 'The preview contains up to half the recovered frames, capped at 20 seconds and 64 MiB of media. After purchase, each full export requires an internet connection to verify payment. Your browser processes the original file locally.',
+  },
 ];
 
 export const GUIDES = [

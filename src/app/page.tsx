@@ -1,3 +1,4 @@
+import { paymentsEnabled } from '@/lib/licensing';
 import Link from 'next/link';
 import { RepairWorkbench } from '@/components/RepairWorkbench';
 import { PricingSection } from '@/components/PricingSection';
@@ -12,10 +13,10 @@ export default function HomePage() {
         <div className="wrap">
           <h1>Repair videos in your browser</h1>
           <p className="hero-sub">
-            Your files stay on your device. Free diagnosis &amp; 20s preview before you pay.
+            Your files stay on your device. Free diagnosis and a preview of up to 20 seconds.
           </p>
           <div style={{ textAlign: 'left' }}>
-            <RepairWorkbench />
+            <RepairWorkbench salesEnabled={paymentsEnabled()} />
           </div>
         </div>
       </section>
@@ -28,6 +29,8 @@ export default function HomePage() {
             <span className="section-sub">Zero uploads · Original quality</span>
           </div>
 
+          <p>For single-segment H.264 or H.265 recordings with optional AAC audio.
+            Recovery depends on which frames survived. Missing footage cannot be recreated.</p>
           <div className="grid-3">
             <div className="card">
               <div className="format-icon">MP4</div>
@@ -57,7 +60,7 @@ export default function HomePage() {
               Pay $2.99 only after successful preview, or unlock unlimited repairs for $39 one-time.
             </p>
           </div>
-          <PricingSection />
+          <PricingSection salesEnabled={paymentsEnabled()} />
         </div>
       </section>
 

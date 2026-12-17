@@ -6,21 +6,22 @@ const RECORD_KEY = 'latest';
 
 export interface SavedRecovery {
   fingerprint: string;
-  brokenName: string;
-  brokenSize: number;
+  file: File;
+  reference: File | null;
   result: RepairResult;
   savedAt: number;
 }
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
+    const req = indexedDB.open(DB_NAME, 2);
     req.onupgradeneeded = () => {
       const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME);
-      }
+      // Never restore legacy records containing a full unpaid export.
+      if (db.objectStoreNames.contains(STORE_NAME)) db.deleteObjectStore(STORE_NAME);
+      db.createObjectStore(STORE_NAME);
     };
+    req.onblocked = () => reject(new Error('Close other repair tabs and retry.'));
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });

@@ -12,7 +12,7 @@ function CheckIcon() {
   );
 }
 
-export function PricingSection() {
+export function PricingSection({ salesEnabled }: { salesEnabled: boolean }) {
   const [busy, setBusy] = useState(false);
   const [issuedKey, setIssuedKey] = useState('');
   const [error, setError] = useState('');
@@ -39,11 +39,7 @@ export function PricingSection() {
         window.location.href = data.url;
         return;
       }
-      if (data.mode === 'demo' && data.licenseKey) {
-        localStorage.setItem('bwb.lifetimeKey', data.licenseKey);
-        setIssuedKey(data.licenseKey);
-        window.dispatchEvent(new Event('bwb:license-updated'));
-      }
+      throw new Error('Checkout unavailable.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to start checkout.');
     } finally {
@@ -107,13 +103,13 @@ export function PricingSection() {
               type="button"
               className="btn btn-primary"
               style={{ width: '100%' }}
-              disabled={busy || !!issuedKey}
+              disabled={!salesEnabled || busy || !!issuedKey}
               onClick={handleBuyLifetime}
             >
-              {busy ? 'Starting checkout...' : 'Get Lifetime Unlimited — $39'}
+              {!salesEnabled ? 'Purchases unavailable' : busy ? 'Starting checkout...' : 'Get Lifetime Unlimited — $39'}
             </button>
             {issuedKey && (
-              <div className="alert alert-ok">
+              <div className="alert alert-ok" style={{ overflowWrap: "anywhere" }}>
                 Lifetime key activated in this browser: <strong>{issuedKey}</strong>
               </div>
             )}

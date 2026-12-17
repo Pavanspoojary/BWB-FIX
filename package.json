@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "next lint",
     "test:engine": "node --test src/engine/argano/*.test.mjs",
-    "test:licensing": "node --test src/lib/__tests__/licensing.test.mjs",
+    "test:licensing": "node --test src/lib/__tests__/*.test.mjs",
     "test": "npm run test:engine && npm run test:licensing"
   },
   "dependencies": {
@@ -21,6 +21,7 @@
     "@types/node": "^22.14.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
+    "esbuild": "^0.28.2",
     "typescript": "^5.8.0"
   },
   "overrides": {

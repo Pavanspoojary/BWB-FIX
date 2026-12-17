@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { DiagnosisResult, RepairResult, VideoRepairClient } from '@/engine/repairClient';
+import { exportVideo, DiagnosisResult, RepairResult, VideoRepairClient } from '@/engine/repairClient';
 import { computeFileFingerprint } from '@/lib/fingerprint';
 import { clearPendingRecovery, loadPendingRecovery, savePendingRecovery } from '@/lib/recoveryStore';
 
@@ -23,17 +23,15 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-export function RepairWorkbench() {
+export function RepairWorkbench({ salesEnabled }: { salesEnabled: boolean }) {
   const clientRef = useRef<VideoRepairClient | null>(null);
   const brokenInputRef = useRef<HTMLInputElement | null>(null);
   const refInputRef = useRef<HTMLInputElement | null>(null);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
   const playerContainerRef = useRef<HTMLDivElement | null>(null);
 
   const [stage, setStage] = useState<Stage>('idle');
   const [dragOver, setDragOver] = useState(false);
   const [brokenFile, setBrokenFile] = useState<File | null>(null);
-  const [brokenSummary, setBrokenSummary] = useState<{ name: string; size: number } | null>(null);
   const [referenceFile, setReferenceFile] = useState<File | null>(null);
   const [fingerprint, setFingerprint] = useState<string>('');
   const [diagnosis, setDiagnosis] = useState<DiagnosisResult | null>(null);
@@ -47,6 +45,7 @@ export function RepairWorkbench() {
   const [showKeyBox, setShowKeyBox] = useState(false);
   const [previewReady, setPreviewReady] = useState(false);
   const [restoring, setRestoring] = useState(true);
+  const [exporting, setExporting] = useState(false);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
 
   const previewUrl = useMemo(() => {
@@ -121,13 +120,14 @@ export function RepairWorkbench() {
       const saved = await loadPendingRecovery();
       if (!active) return;
       const activeFp = saved?.fingerprint || '';
-      if (saved?.result?.blob) {
-        setBrokenSummary({ name: saved.brokenName, size: saved.brokenSize });
+      if (saved?.result?.blob && saved.file) {
+        setBrokenFile(saved.file);
+        setReferenceFile(saved.reference);
         setFingerprint(activeFp);
         setRepairResult(saved.result);
         setStage('recovered');
       }
-      await checkStoredUnlock(activeFp);
+      if (salesEnabled) await checkStoredUnlock(activeFp);
       if (!active) return;
       const params = new URLSearchParams(window.location.search);
       if (params.has('canceled')) {
@@ -152,7 +152,7 @@ export function RepairWorkbench() {
         localStorage.setItem(`${SINGLE_TOKEN_PREFIX}${data.fingerprint}`, data.token);
         if (data.fingerprint === activeFp) {
           setUnlocked(true);
-          setUnlockNotice('Payment confirmed. Download your full video below.');
+          setUnlockNotice('Payment confirmed. Your browser will rebuild the full file when you download.');
         } else {
           setUnlockNotice('Payment confirmed. Select the original video again to restore your repair.');
         }
@@ -166,7 +166,7 @@ export function RepairWorkbench() {
       if (active) setRestoring(false);
     });
     return () => { active = false; };
-  }, [checkStoredUnlock]);
+  }, [checkStoredUnlock, salesEnabled]);
 
   useEffect(() => {
     const onLicenseUpdated = () => {
@@ -201,8 +201,8 @@ export function RepairWorkbench() {
         setStage('recovered');
         await savePendingRecovery({
           fingerprint: fp,
-          brokenName: file.name,
-          brokenSize: file.size,
+          file,
+          reference: refFile,
           result,
           savedAt: Date.now(),
         });
@@ -216,10 +216,9 @@ export function RepairWorkbench() {
 
   const handleBrokenFile = useCallback(
     async (file: File) => {
-      if (restoring || stage === 'diagnosing' || stage === 'repairing' || checkoutBusy) return;
+      if (exporting || restoring || stage === 'diagnosing' || stage === 'repairing' || checkoutBusy) return;
       setUnlocked(false);
       setBrokenFile(file);
-      setBrokenSummary({ name: file.name, size: file.size });
       setReferenceFile(null);
       setPreviewReady(false);
       setRepairResult(null);
@@ -236,7 +235,7 @@ export function RepairWorkbench() {
         ]);
         setDiagnosis(diag);
         setFingerprint(fp);
-        await checkStoredUnlock(fp);
+        if (salesEnabled) await checkStoredUnlock(fp);
 
         if (!diag.repairable) {
           setErrorMessage(diag.detail || 'No recoverable media stream found in this file.');
@@ -255,27 +254,13 @@ export function RepairWorkbench() {
         setStage('failed');
       }
     },
-    [checkStoredUnlock, getClient, runRepair, stage, checkoutBusy, restoring]
+    [checkStoredUnlock, getClient, runRepair, stage, checkoutBusy, restoring, exporting, salesEnabled]
   );
 
   const handleReferenceFile = async (refFile: File) => {
     setReferenceFile(refFile);
     if (brokenFile) {
       await runRepair(brokenFile, refFile, fingerprint);
-    }
-  };
-
-  const previewLimitSeconds = useMemo(() => {
-    if (!repairResult?.duration) return 20;
-    return Math.max(3, Math.min(20, repairResult.duration / 2));
-  }, [repairResult]);
-
-  const handleTimeUpdate = () => {
-    const vid = videoRef.current;
-    if (!vid || unlocked) return;
-    if (vid.currentTime >= previewLimitSeconds) {
-      vid.pause();
-      vid.currentTime = 0;
     }
   };
 
@@ -297,11 +282,11 @@ export function RepairWorkbench() {
       }
 
       if (data.mode === 'dodo' && data.url) {
-        if (repairResult && fingerprint) {
+        if (repairResult && fingerprint && brokenFile) {
           const saved = await savePendingRecovery({
             fingerprint,
-            brokenName: brokenSummary?.name || brokenFile?.name || repairResult.name,
-            brokenSize: brokenSummary?.size || brokenFile?.size || repairResult.blob.size,
+            file: brokenFile,
+            reference: referenceFile,
             result: repairResult,
             savedAt: Date.now(),
           });
@@ -311,18 +296,7 @@ export function RepairWorkbench() {
         return;
       }
 
-      // Demo / Test Checkout mode
-      if (data.mode === 'demo') {
-        if (plan === 'single' && data.token) {
-          localStorage.setItem(`${SINGLE_TOKEN_PREFIX}${fingerprint}`, data.token);
-          setUnlocked(true);
-          setUnlockNotice('Demo payment complete — full video unlocked.');
-        } else if (plan === 'lifetime' && data.licenseKey) {
-          localStorage.setItem(LIFETIME_STORAGE_KEY, data.licenseKey);
-          setUnlocked(true);
-          setUnlockNotice(`Demo Lifetime Pass active. Your key: ${data.licenseKey}`);
-        }
-      }
+      throw new Error('Checkout unavailable.');
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to start checkout.');
     } finally {
@@ -353,7 +327,31 @@ export function RepairWorkbench() {
   };
 
   const handleDownloadFull = async () => {
-    if (!repairResult || !unlocked) return;
+    if (!repairResult || !brokenFile || !unlocked || exporting) return;
+    setExporting(true);
+    setErrorMessage('');
+    try {
+      const key = localStorage.getItem(LIFETIME_STORAGE_KEY);
+      const credentials = key ? { licenseKey: key } : { token: localStorage.getItem(SINGLE_TOKEN_PREFIX + fingerprint) };
+      // File pickers require a fresh user gesture, before the network check and scan.
+      const handle = brokenFile.size > 512 * 1024 * 1024 ? await chooseDestination(repairResult.name) : null;
+      const blob = await exportVideo(brokenFile, referenceFile, fingerprint, credentials);
+      if (handle) {
+        const writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+      } else {
+        saveDownload(blob, repairResult.name);
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setErrorMessage(err instanceof Error ? err.message : 'Could not export. Please retry.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const chooseDestination = async (name: string) => {
     const win = window as Window & {
       showSaveFilePicker?: (opts: {
         suggestedName: string;
@@ -361,30 +359,17 @@ export function RepairWorkbench() {
       }) => Promise<FileSystemFileHandle>;
     };
 
-    if (repairResult.blob.size > 512 * 1024 * 1024 && win.showSaveFilePicker) {
-      try {
-        const handle = await win.showSaveFilePicker({
-          suggestedName: repairResult.name,
-          types: [
-            {
-              description: 'Repaired Video',
-              accept: { 'video/quicktime': ['.mov', '.mp4'] },
-            },
-          ],
-        });
-        const writable = await handle.createWritable();
-        await writable.write(repairResult.blob);
-        await writable.close();
-        return;
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-      }
-    }
+    return win.showSaveFilePicker?.({
+      suggestedName: name,
+      types: [{ description: 'Repaired Video', accept: { 'video/quicktime': ['.mov'] } }],
+    });
+  };
 
-    const url = URL.createObjectURL(repairResult.blob);
+  const saveDownload = (blob: Blob, name: string) => {
+    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = repairResult.name;
+    a.download = name;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -450,7 +435,7 @@ export function RepairWorkbench() {
             <path d="M3 9h18M8 4l2 5M14 4l2 5" />
           </svg>
           <div className="dropzone-title">
-            {brokenSummary ? `${brokenSummary.name} (${formatBytes(brokenSummary.size)})` : 'Select corrupted video'}
+            {brokenFile ? `${brokenFile.name} (${formatBytes(brokenFile.size)})` : 'Select corrupted video'}
           </div>
           <div className="dropzone-formats">MP4 · MOV · M4V</div>
           <div className="dropzone-privacy">Your files never leave your device.</div>
@@ -535,27 +520,19 @@ export function RepairWorkbench() {
           {stage === 'recovered' && previewUrl ? (
             <>
               <video
-                ref={videoRef}
                 src={previewUrl}
                 controls
                 playsInline
                 controlsList="nodownload"
                 onContextMenu={(e) => e.preventDefault()}
-                onLoadedData={() => setPreviewReady(true)}
+                onPlaying={() => setPreviewReady(true)}
                 onError={() => {
                   setPreviewReady(false);
                   setErrorMessage('Preview unavailable. Try another browser with support for this video codec.');
                 }}
-                onTimeUpdate={handleTimeUpdate}
               />
-              {!unlocked && (
-                <>
-                  <div className="preview-watermark">BWB REPAIR PREVIEW</div>
-                  <div className="preview-pill">
-                    Free preview · {Math.round(previewLimitSeconds)}s cap
-                  </div>
-                </>
-              )}
+              {!unlocked && <div className="preview-watermark">BWB REPAIR PREVIEW</div>}
+              <div className="preview-pill">Preview · {repairResult?.previewDuration.toFixed(1)}s</div>
             </>
           ) : (
             <div style={{ textAlign: 'center', padding: 24, color: '#c9bfd6' }}>
@@ -587,7 +564,7 @@ export function RepairWorkbench() {
               <div className="meta-value">{repairResult.videoFrames.toLocaleString()}</div>
             </div>
             <div className="meta-item">
-              <div className="meta-label">Output size</div>
+              <div className="meta-label">Preview size</div>
               <div className="meta-value">{formatBytes(repairResult.blob.size)}</div>
             </div>
           </div>
@@ -598,6 +575,7 @@ export function RepairWorkbench() {
           <strong>No charge</strong>
         </div>
 
+        {!salesEnabled && <p role="status">Free previews are available. Purchases and full downloads are currently unavailable.</p>}
         {restoring && <p role="status">Checking saved repairs and purchases…</p>}
         {stage !== 'failed' && errorMessage && <div role="alert" className="alert alert-err">{errorMessage}</div>}
         {repairResult && (repairResult.damage.length > 0 || repairResult.droppedAudioFrames > 0 || !repairResult.audioFrames) && (
@@ -613,7 +591,7 @@ export function RepairWorkbench() {
 
         {unlockNotice && (
           <div className="alert alert-ok" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <span>{unlockNotice}</span>
+            <span style={{ overflowWrap: "anywhere" }}>{unlockNotice}</span>
             {unlocked && (
               <button
                 type="button"
@@ -637,10 +615,10 @@ export function RepairWorkbench() {
             <button
               type="button"
               className="btn btn-primary"
-              disabled={!repairResult}
+              disabled={!repairResult || !brokenFile || exporting || restoring}
               onClick={handleDownloadFull}
             >
-              {repairResult
+              {exporting ? 'Verifying payment and rebuilding locally…' : repairResult
                 ? `Download full video — ${repairResult.name}`
                 : 'Select a corrupted video above to repair & download'}
             </button>
@@ -649,16 +627,16 @@ export function RepairWorkbench() {
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={stage !== 'recovered' || !previewReady || restoring || checkoutBusy}
+                disabled={!salesEnabled || stage !== 'recovered' || !previewReady || restoring || checkoutBusy}
                 onClick={() => handleCheckout('single')}
               >
-                {checkoutBusy ? 'Starting checkout...' : 'Unlock & download — $2.99'}
+                {checkoutBusy ? 'Starting checkout...' : repairResult && !previewReady ? 'Play the preview before unlocking' : 'Unlock & download — $2.99'}
               </button>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
-                  disabled={restoring || checkoutBusy}
+                  disabled={!salesEnabled || restoring || checkoutBusy}
                   onClick={() => handleCheckout('lifetime')}
                 >
                   Or get Lifetime Unlimited — $39 (was $99)
@@ -680,7 +658,7 @@ export function RepairWorkbench() {
             <input
               type="text"
               className="input"
-              placeholder="BWB-LIFE-XXXXXXXX-XXXXXXXXXXXX"
+              placeholder="BWB-LIFE-…"
               value={lifetimeKeyInput}
               onChange={(e) => setLifetimeKeyInput(e.target.value)}
             />

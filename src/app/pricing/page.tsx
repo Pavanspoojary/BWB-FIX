@@ -1,3 +1,4 @@
+import { paymentsEnabled } from '@/lib/licensing';
 import { PricingSection } from '@/components/PricingSection';
 import { FaqAccordion } from '@/components/FaqAccordion';
 import { FAQ_ITEMS } from '@/lib/siteContent';
@@ -12,7 +13,7 @@ export default function PricingPage() {
             Diagnosis and preview are free. Pay $2.99 per recovered video or $39 once for Lifetime Unlimited.
           </p>
         </div>
-        <PricingSection />
+        <PricingSection salesEnabled={paymentsEnabled()} />
 
         <div style={{ marginTop: 64 }}>
           <h2>Billing questions</h2>

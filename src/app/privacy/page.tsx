@@ -9,11 +9,14 @@ export default function PrivacyPage() {
             preview generation, and final file assembly run 100% locally inside your web browser.
           </p>
           <p>
-            When you unlock a single video ($2.99), only a one-way SHA-256 fingerprint of the file header and
-            byte size is sent to verify your unlock token. No video or audio frames are ever transmitted.
+            Your browser computes a SHA-256 fingerprint from the file size and hashes of all its chunks.
+            We send the fingerprint to Dodo Payments for single repairs. For each export our server checks
+            your fingerprint and license or unlock token, then verifies the purchase with Dodo Payments.
+            No filenames, video frames or audio samples are uploaded.
           </p>
           <p>
-            Your browser stores the most recent repaired video and its name locally to restore it after checkout.
+            Your browser may store the original video, reference clip, filenames and short preview locally
+            to restore your work after checkout. Full exports are rebuilt on demand.
             Choose “Remove saved video” to delete it. The app also clears it when you choose a new file or
             reopen the tool more than 24 hours after saving. Unlock tokens and keys stay in browser storage
             until cleared or found invalid.
