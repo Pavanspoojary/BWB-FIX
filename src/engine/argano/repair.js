@@ -27,9 +27,32 @@ export class RepairError extends Error {}
 
 /* --- what is wrong with it --------------------------------------------- */
 
+// Skip media payloads by their declared length, even when the next box is
+// gigabytes away. Only the index needs its nested boxes parsed.
+async function topLevelBoxes(file) {
+  const boxes = [];
+  let start = 0;
+  while (start + 8 <= file.size) {
+    const data = new Uint8Array(await file.slice(start, start + 65536).arrayBuffer());
+    const chunk = parseBoxes(data, 0, file.size - start, 0, true);
+    if (!chunk.length) break;
+    for (const box of chunk) {
+      if (box.headerSize === 16 && box.offset + 16 > data.length) break;
+      box.openEnded = readU32(data, box.offset) === 0;
+      box.offset += start;
+      box.end += start;
+      box.payload += start;
+      boxes.push(box);
+    }
+    const next = boxes.at(-1)?.end;
+    if (!next || next <= start) break;
+    start = next;
+  }
+  return boxes;
+}
+
 export async function diagnose(file) {
-  const head = new Uint8Array(await file.slice(0, Math.min(file.size, 8 << 20)).arrayBuffer());
-  const boxes = parseBoxes(head, 0, file.size);
+  const boxes = await topLevelBoxes(file);
   const result = {
     name: file.name,
     size: file.size,
@@ -47,7 +70,7 @@ export async function diagnose(file) {
     result.truncated = media.truncated;
     /* A recorder writes the length last. Finding it still blank is the
      * signature of a recording that was never closed. */
-    result.unfinalised = readU32(head, media.offset) === 0;
+    result.unfinalised = media.openEnded;
   }
 
   const moovBox = boxes.find((b) => b.name === 'moov');
@@ -72,6 +95,11 @@ export async function diagnose(file) {
   }
 
   describe(result);
+  if (boxes.some(box => box.name === 'moof') || boxes.filter(box => box.name === 'mdat').length > 1) {
+    result.repairable = result.needsReference = false;
+    result.verdict = 'multiple media segments';
+    result.detail = 'This recording contains multiple media segments. Repairing only the first would lose footage.';
+  }
   return result;
 }
 
@@ -225,20 +253,10 @@ async function chooseProfile(file, diagnosis, reference) {
   );
 }
 
-/* An index sits at either end of a file, so both ends are read. */
 async function readEnoughForIndex(file) {
-  if (file.size <= (48 << 20)) return file.arrayBuffer();
-  const head = new Uint8Array(await file.slice(0, 8 << 20).arrayBuffer());
-  const boxes = parseBoxes(head, 0, file.size);
-  const moov = boxes.find((b) => b.name === 'moov');
-  if (moov && moov.end <= (8 << 20)) return head.buffer;
-  const tail = await file.slice(Math.max(0, file.size - (48 << 20))).arrayBuffer();
-  const bytes = new Uint8Array(tail);
-  const tailBoxes = parseBoxes(bytes, 0, bytes.length);
-  if (tailBoxes.some((b) => b.name === 'moov')) return tail;
-  /* The index is neither at the start nor near the end, which a QuickTime file
-   * can do. Reading the whole thing is the only way left. */
-  return file.arrayBuffer();
+  const index = (await topLevelBoxes(file)).find(box => box.name === 'moov');
+  if (!index || index.truncated) throw new RepairError('Choose a working reference with a complete index.');
+  return file.slice(index.offset, index.end).arrayBuffer();
 }
 
 function makeVideoCodec(track) {

@@ -227,3 +227,52 @@ test('the output has the shape a player expects', { skip: !HAVE_FFMPEG }, async 
   assert.deepEqual(names, ['ftyp', 'mdat', 'moov']);
   assert.equal(result.findings.filter((f) => f.level === 'error').length, 0);
 });
+
+for (const [ext, codec] of [['mp4', 'libx264'], ['m4v', 'libx264'], ['mov', 'libx265']]) {
+  test(`recovered ${codec} ${ext} decodes with a separate reference`, { skip: !HAVE_FFMPEG }, async () => {
+    const clip = (seconds) => encode(`clip-${seconds}.${ext}`, [
+      '-f', 'lavfi', '-i', `testsrc2=size=320x240:rate=30:duration=${seconds}`,
+      '-f', 'lavfi', '-i', `sine=sample_rate=48000:duration=${seconds}`,
+      '-c:v', codec, '-preset', 'ultrafast', '-g', '30',
+      ...(codec === 'libx265' ? ['-tag:v', 'hvc1', '-x265-params', 'log-level=error'] : []),
+      '-c:a', 'aac', '-f', ext === 'mov' ? 'mov' : 'mp4',
+    ]);
+    const src = clip(3);
+    const damaged = asFile(breakFile(src, `broken.${ext}`));
+    const result = await repair(damaged, { reference: asFile(clip(1)) });
+    const output = join(work, `restored-${ext}.mov`);
+    writeFileSync(output, new Uint8Array(await result.blob.arrayBuffer()));
+    execFileSync('ffmpeg', ['-v', 'error', '-xerror', '-i', output, '-enc_time_base:v', 'demux', '-f', 'null', '-']);
+    const actual = probe(output);
+    const expected = probe(src);
+    assert.deepEqual(actual.video, expected.video);
+    assert.equal(actual.audio.frames, expected.audio.frames);
+    assert.ok(Math.abs(actual.duration - expected.duration) < 0.1);
+    assert.deepEqual(result.findings, []);
+  });
+}
+
+test('empty and unrelated data cannot be sold as recovered video', async () => {
+  for (const bytes of ['', 'not an mp4']) {
+    const file = new File([bytes], 'invalid.mp4');
+    assert.equal((await diagnose(file)).repairable, false);
+    await assert.rejects(repair(file), /no mdat/i);
+  }
+});
+
+test('reads a trailing index beyond the initial 8 MiB', { skip: !HAVE_FFMPEG }, async () => {
+  const data = readFileSync(SAMPLE());
+  const index = parseBoxes(data, 0, data.length).find(b => b.name === 'moov');
+  const padding = Buffer.alloc(9 << 20);
+  padding.writeUInt32BE(padding.length);
+  padding.write('free', 4);
+  const file = new File([data.subarray(0, index.offset), padding, data.subarray(index.offset)], 'large.mov');
+  assert.equal((await diagnose(file)).indexReadable, true);
+});
+
+test('multiple segments never silently produce a first-segment-only repair', async () => {
+  const segment = Buffer.from('000000096d646174ff', 'hex');
+  const file = new File([segment, segment], 'segmented.mp4');
+  assert.equal((await diagnose(file)).repairable, false);
+  await assert.rejects(repair(file), /multiple media segments/);
+});

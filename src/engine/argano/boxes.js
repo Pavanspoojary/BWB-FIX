@@ -29,7 +29,7 @@ export const FIXED_SIZES = {
 
 const text = new TextDecoder('latin1');
 
-export function parseBoxes(data, start, end, depth = 0) {
+export function parseBoxes(data, start, end, depth = 0, shallow = false) {
   const boxes = [];
   let offset = start;
   while (offset + 8 <= end) {
@@ -60,7 +60,7 @@ export function parseBoxes(data, start, end, depth = 0) {
       box.size = end - offset;
       box.end = end;
     }
-    if (CONTAINERS.has(name) && depth < 12 && !box.truncated) {
+    if (!shallow && CONTAINERS.has(name) && depth < 12 && !box.truncated) {
       box.children = parseBoxes(data, box.payload, box.end, depth + 1);
     }
     boxes.push(box);
