@@ -350,11 +350,12 @@ async function segmentAudio(reader, scan, audioCodec, report) {
   for (let index = 0; index < total; index++) {
     const [offset, length] = scan.audioSpans[index];
     const bytes = await reader.bytes(offset, offset + length);
-    const { frames: found, skipped } = audioCodec.framesFor(bytes);
-    let kept = found;
+    // Beyond the last video frame there is no next boundary to validate a
+    // restart. A partial video packet can otherwise look like scattered AAC.
+    const tail = offset + length === scan.scannedTo && scan.video.length > 0;
+    const { frames: kept, skipped } = segment(bytes, audioCodec.config, !tail);
     if (skipped) {
-      scan.damage.push({ offset, length: skipped, kind: 'unreadable-audio' });
-      dropped += 0;
+      scan.damage.push({ offset: tail ? offset + length - skipped : offset, length: skipped, kind: 'unreadable-audio' });
     }
     perSpan.push(kept.length * audioCodec.config.frameLength);
     for (const frame of kept) frames.push({ offset: offset + frame.offset, size: frame.size });

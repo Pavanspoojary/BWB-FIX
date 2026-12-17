@@ -927,7 +927,7 @@ export function frameLength(bytes, offset, config) {
  * megabytes of that one byte at a time is minutes of work for nothing. */
 const MAX_RESYNC_RUN = 256 * 1024;
 
-export function segment(bytes, config) {
+export function segment(bytes, config, allowResync = true) {
   const frames = [];
   let skipped = 0;
   if (!bytes || typeof bytes.length !== 'number') return { frames, skipped };
@@ -943,7 +943,7 @@ export function segment(bytes, config) {
     } else {
       skipped += 1;
       position += 1;
-      if (++sinceAFrame > MAX_RESYNC_RUN) {
+      if (!allowResync || ++sinceAFrame > MAX_RESYNC_RUN) {
         skipped += bytes.length - position;
         break;
       }

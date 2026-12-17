@@ -235,7 +235,7 @@ for (const [ext, codec] of [['mp4', 'libx264'], ['m4v', 'libx264'], ['mov', 'lib
       '-f', 'lavfi', '-i', `sine=sample_rate=48000:duration=${seconds}`,
       '-c:v', codec, '-preset', 'ultrafast', '-g', '30',
       ...(codec === 'libx265' ? ['-tag:v', 'hvc1', '-x265-params', 'log-level=error'] : []),
-      '-c:a', 'aac', '-f', ext === 'mov' ? 'mov' : 'mp4',
+      '-c:a', 'aac', '-f', ext === 'm4v' ? 'ipod' : ext,
     ]);
     const src = clip(3);
     const damaged = asFile(breakFile(src, `broken.${ext}`));
@@ -275,4 +275,17 @@ test('multiple segments never silently produce a first-segment-only repair', asy
   const file = new File([segment, segment], 'segmented.mp4');
   assert.equal((await diagnose(file)).repairable, false);
   await assert.rejects(repair(file), /multiple media segments/);
+});
+
+test('a cut inside the media retains a playable prefix', { skip: !HAVE_FFMPEG }, async () => {
+  const source = SAMPLE();
+  const data = readFileSync(source);
+  const media = parseBoxes(data, 0, data.length).find(box => box.name === 'mdat');
+  const cut = new File([data.subarray(0, media.payload + Math.floor(media.size * 0.75))], 'cut.mov');
+  assert.equal((await diagnose(cut)).truncated, true);
+  const result = await repair(cut, { reference: asFile(source) });
+  const path = join(work, 'partial.mov');
+  writeFileSync(path, new Uint8Array(await result.blob.arrayBuffer()));
+  assert.ok(result.videoFrames > 90 && result.videoFrames < probe(source).video.frames);
+  execFileSync('ffmpeg', ['-v', 'error', '-xerror', '-i', path, '-enc_time_base:v', 'demux', '-f', 'null', '-']);
 });
