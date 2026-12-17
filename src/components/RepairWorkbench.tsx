@@ -578,10 +578,13 @@ export function RepairWorkbench({ salesEnabled }: { salesEnabled: boolean }) {
         {!salesEnabled && <p role="status">Free previews are available. Purchases and full downloads are currently unavailable.</p>}
         {restoring && <p role="status">Checking saved repairs and purchases…</p>}
         {stage !== 'failed' && errorMessage && <div role="alert" className="alert alert-err">{errorMessage}</div>}
-        {repairResult && (repairResult.damage.length > 0 || repairResult.droppedAudioFrames > 0 || !repairResult.audioFrames) && (
-          <p role="status">{!repairResult.audioFrames ? 'No audio recovered. ' : ''}
+        {repairResult && (diagnosis?.truncated || repairResult.damage.length > 0 || repairResult.droppedAudioFrames > 0 || !repairResult.audioFrames) && (
+          <p role="status">
+            {diagnosis?.truncated ? 'Source file was cut off on disk; all surviving frames were recovered. ' : ''}
+            {!repairResult.audioFrames ? 'No audio recovered. ' : ''}
             {repairResult.damage.length > 0 || repairResult.droppedAudioFrames > 0 ? 'Some media could not be recovered. ' : ''}
-            Check playback before paying.</p>
+            Check playback before paying.
+          </p>
         )}
         {repairResult && <button type="button" className="btn btn-ghost btn-sm" onClick={async () => {
           await clearPendingRecovery();
