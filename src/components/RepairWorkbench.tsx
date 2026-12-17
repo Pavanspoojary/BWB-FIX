@@ -301,7 +301,7 @@ export function RepairWorkbench() {
       }) => Promise<FileSystemFileHandle>;
     };
 
-    if (win.showSaveFilePicker) {
+    if (repairResult.blob.size > 512 * 1024 * 1024 && win.showSaveFilePicker) {
       try {
         const handle = await win.showSaveFilePicker({
           suggestedName: repairResult.name,
@@ -532,7 +532,26 @@ export function RepairWorkbench() {
           <strong>No charge</strong>
         </div>
 
-        {unlockNotice && <div className="alert alert-ok">{unlockNotice}</div>}
+        {unlockNotice && (
+          <div className="alert alert-ok" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <span>{unlockNotice}</span>
+            {unlocked && (
+              <button
+                type="button"
+                style={{ background: 'none', border: 0, color: 'inherit', textDecoration: 'underline', cursor: 'pointer', fontWeight: 700, fontSize: '0.84rem' }}
+                onClick={() => {
+                  localStorage.removeItem(LIFETIME_STORAGE_KEY);
+                  if (fingerprint) localStorage.removeItem(`${SINGLE_TOKEN_PREFIX}${fingerprint}`);
+                  setUnlocked(false);
+                  setUnlockNotice('');
+                  window.dispatchEvent(new Event('bwb:license-updated'));
+                }}
+              >
+                Clear license
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="unlock-bar">
           {unlocked ? (
