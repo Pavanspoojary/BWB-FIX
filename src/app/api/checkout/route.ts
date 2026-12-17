@@ -63,12 +63,15 @@ export async function POST(req: NextRequest) {
   });
 
   const origin = req.nextUrl.origin || process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
-  const separator = returnPath.includes('?') ? '&' : '?';
+  const [rawPath, hashPart] = returnPath.split('#');
+  const basePath = rawPath || '/';
+  const separator = basePath.includes('?') ? '&' : '?';
+  const hashSuffix = hashPart ? `#${hashPart}` : '';
 
   const session = await dodo.checkoutSessions.create({
     product_cart: [{ product_id: productId, quantity: 1 }],
-    return_url: `${origin}${returnPath}${separator}session_id={CHECKOUT_SESSION_ID}`,
-    cancel_url: `${origin}${returnPath}${separator}canceled=1`,
+    return_url: `${origin}${basePath}${separator}session_id={CHECKOUT_SESSION_ID}${hashSuffix}`,
+    cancel_url: `${origin}${basePath}${separator}canceled=1${hashSuffix}`,
     metadata: {
       plan,
       fingerprint,

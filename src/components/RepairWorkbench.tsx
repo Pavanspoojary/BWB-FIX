@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DiagnosisResult, RepairResult, VideoRepairClient } from '@/engine/repairClient';
 import { computeFileFingerprint } from '@/lib/fingerprint';
+import { loadPendingRecovery, savePendingRecovery } from '@/lib/recoveryStore';
 
 type Stage = 'idle' | 'diagnosing' | 'needs_reference' | 'repairing' | 'recovered' | 'failed';
 
@@ -32,6 +33,7 @@ export function RepairWorkbench() {
   const [stage, setStage] = useState<Stage>('idle');
   const [dragOver, setDragOver] = useState(false);
   const [brokenFile, setBrokenFile] = useState<File | null>(null);
+  const [brokenSummary, setBrokenSummary] = useState<{ name: string; size: number } | null>(null);
   const [referenceFile, setReferenceFile] = useState<File | null>(null);
   const [fingerprint, setFingerprint] = useState<string>('');
   const [diagnosis, setDiagnosis] = useState<DiagnosisResult | null>(null);
@@ -106,43 +108,73 @@ export function RepairWorkbench() {
     return false;
   }, []);
 
-  // Handle Stripe Checkout return (?session_id=...) and sync stored Lifetime keys on mount
+  // Restore pending recovery from IndexedDB, handle Dodo Checkout return, and sync Lifetime keys
   useEffect(() => {
-    checkStoredUnlock(fingerprint);
+    let active = true;
+
+    async function hydrate() {
+      let activeFp = fingerprint;
+      if (!activeFp) {
+        const saved = await loadPendingRecovery();
+        if (active && saved?.result?.blob) {
+          activeFp = saved.fingerprint;
+          setBrokenSummary({ name: saved.brokenName, size: saved.brokenSize });
+          setFingerprint(saved.fingerprint);
+          setRepairResult(saved.result);
+          setStage('recovered');
+        }
+      }
+
+      if (active) {
+        await checkStoredUnlock(activeFp);
+      }
+
+      const searchParams = new URLSearchParams(window.location.search);
+      const hashQuery = window.location.hash.includes('?')
+        ? window.location.hash.slice(window.location.hash.indexOf('?'))
+        : '';
+      const hashParams = new URLSearchParams(hashQuery);
+      const sessionId = searchParams.get('session_id') || hashParams.get('session_id');
+      const paymentId = searchParams.get('payment_id') || hashParams.get('payment_id');
+
+      if (sessionId || paymentId) {
+        const query = sessionId
+          ? `session_id=${encodeURIComponent(sessionId)}`
+          : `payment_id=${encodeURIComponent(paymentId || '')}`;
+        try {
+          const r = await fetch(`/api/unlock?${query}`);
+          const data = await r.json();
+          if (!active) return;
+
+          if (data.plan === 'lifetime' && data.licenseKey) {
+            localStorage.setItem(LIFETIME_STORAGE_KEY, data.licenseKey);
+            setUnlocked(true);
+            setUnlockNotice(`Lifetime Unlimited unlocked. Save your key: ${data.licenseKey}`);
+            window.dispatchEvent(new Event('bwb:license-updated'));
+            window.history.replaceState({}, '', '/#fix');
+          } else if (data.plan === 'single' && data.token && data.fingerprint) {
+            localStorage.setItem(`${SINGLE_TOKEN_PREFIX}${data.fingerprint}`, data.token);
+            if (!activeFp || data.fingerprint === activeFp) {
+              setUnlocked(true);
+            }
+            setUnlockNotice('Payment confirmed — full video unlocked and ready to download.');
+            window.history.replaceState({}, '', '/#fix');
+          }
+        } catch {
+          // Ignore transient verification errors on mount
+        }
+      }
+    }
+
+    hydrate();
 
     const onLicenseUpdated = () => {
       checkStoredUnlock(fingerprint);
     };
     window.addEventListener('bwb:license-updated', onLicenseUpdated);
 
-    const params = new URLSearchParams(window.location.search);
-    const sessionId = params.get('session_id');
-    const paymentId = params.get('payment_id');
-    if (sessionId || paymentId) {
-      const query = sessionId
-        ? `session_id=${encodeURIComponent(sessionId)}`
-        : `payment_id=${encodeURIComponent(paymentId || '')}`;
-      fetch(`/api/unlock?${query}`)
-        .then((r) => r.json())
-        .then((data) => {
-          if (data.plan === 'lifetime' && data.licenseKey) {
-            localStorage.setItem(LIFETIME_STORAGE_KEY, data.licenseKey);
-            setUnlocked(true);
-            setUnlockNotice(`Lifetime Unlimited unlocked. Save your key: ${data.licenseKey}`);
-          } else if (data.plan === 'single' && data.token && data.fingerprint) {
-            localStorage.setItem(`${SINGLE_TOKEN_PREFIX}${data.fingerprint}`, data.token);
-            if (data.fingerprint === fingerprint) {
-              setUnlocked(true);
-            }
-            setUnlockNotice('Payment confirmed. Re-select your video if needed to save the full file.');
-          }
-        })
-        .catch(() => {
-          // Ignore transient verification errors on mount
-        });
-    }
-
     return () => {
+      active = false;
       window.removeEventListener('bwb:license-updated', onLicenseUpdated);
     };
   }, [checkStoredUnlock, fingerprint]);
@@ -165,6 +197,13 @@ export function RepairWorkbench() {
         });
         setRepairResult(result);
         setStage('recovered');
+        await savePendingRecovery({
+          fingerprint: fp,
+          brokenName: file.name,
+          brokenSize: file.size,
+          result,
+          savedAt: Date.now(),
+        });
         await checkStoredUnlock(fp);
       } catch (err) {
         setErrorMessage(err instanceof Error ? err.message : 'Unable to rebuild this video container.');
@@ -177,6 +216,7 @@ export function RepairWorkbench() {
   const handleBrokenFile = useCallback(
     async (file: File) => {
       setBrokenFile(file);
+      setBrokenSummary({ name: file.name, size: file.size });
       setReferenceFile(null);
       setRepairResult(null);
       setErrorMessage('');
@@ -254,6 +294,15 @@ export function RepairWorkbench() {
       }
 
       if ((data.mode === 'dodo' || data.mode === 'stripe') && data.url) {
+        if (repairResult && fingerprint) {
+          await savePendingRecovery({
+            fingerprint,
+            brokenName: brokenSummary?.name || brokenFile?.name || repairResult.name,
+            brokenSize: brokenSummary?.size || brokenFile?.size || repairResult.blob.size,
+            result: repairResult,
+            savedAt: Date.now(),
+          });
+        }
         window.location.href = data.url;
         return;
       }
@@ -393,7 +442,7 @@ export function RepairWorkbench() {
             <path d="M3 9h18M8 4l2 5M14 4l2 5" />
           </svg>
           <div className="dropzone-title">
-            {brokenFile ? `${brokenFile.name} (${formatBytes(brokenFile.size)})` : 'Select corrupted video'}
+            {brokenSummary ? `${brokenSummary.name} (${formatBytes(brokenSummary.size)})` : 'Select corrupted video'}
           </div>
           <div className="dropzone-formats">MP4 · MOV · M4V</div>
           <div className="dropzone-privacy">Your files never leave your device.</div>
