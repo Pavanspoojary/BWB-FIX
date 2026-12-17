@@ -31,7 +31,13 @@ export async function POST(req: NextRequest) {
     const dodo = new DodoPayments({ bearerToken: apiKey, environment });
     // Keep the provider session in a first-party cookie. No URL template substitution required.
     const checkout = crypto.randomUUID();
-    const origin = new URL(process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin).origin;
+    // IndexedDB and the checkout cookie belong to the origin that started the repair.
+    const origin = req.nextUrl.origin;
+    const allowedOrigins = new Set(['https://bwb-fix.vercel.app', 'https://fix.builtwhilebroke.tech']);
+    if (process.env.NEXT_PUBLIC_APP_URL) allowedOrigins.add(new URL(process.env.NEXT_PUBLIC_APP_URL).origin);
+    if (process.env.NODE_ENV === 'production' && !allowedOrigins.has(origin)) {
+      return NextResponse.json({ error: 'Open the main BWB Repair site to check out.' }, { status: 400 });
+    }
     const session = await dodo.checkoutSessions.create({
       product_cart: [{ product_id: plan === 'single' ? single : lifetime, quantity: 1 }],
       return_url: `${origin}/?checkout=${checkout}`,
