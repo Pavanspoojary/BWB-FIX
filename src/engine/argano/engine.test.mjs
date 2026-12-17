@@ -14,7 +14,7 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { diagnose, repair } from './repair.js';
+import { diagnose, repair, preview } from './repair.js';
 import { parseBoxes } from './boxes.js';
 import { audioClockHolds } from './build.js';
 
@@ -288,4 +288,54 @@ test('a cut inside the media retains a playable prefix', { skip: !HAVE_FFMPEG },
   writeFileSync(path, new Uint8Array(await result.blob.arrayBuffer()));
   assert.ok(result.videoFrames > 90 && result.videoFrames < probe(source).video.frames);
   execFileSync('ffmpeg', ['-v', 'error', '-xerror', '-i', path, '-enc_time_base:v', 'demux', '-f', 'null', '-']);
+});
+
+test('preview contains only selected samples, even for a short recording', { skip: !HAVE_FFMPEG }, async () => {
+  for (const seconds of [1, 6, 45]) {
+    const source = encode(`preview-${seconds}.mp4`, [
+      '-f', 'lavfi', '-i', `testsrc2=size=160x120:rate=25:duration=${seconds}`,
+      '-f', 'lavfi', '-i', `sine=sample_rate=44100:duration=${seconds}`,
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-bf', '2', '-g', '25', '-c:a', 'aac',
+    ]);
+    const damaged = breakFile(source, `no-index-${seconds}.mp4`);
+    const result = await preview(asFile(damaged), { reference: asFile(source) });
+    const path = join(work, `preview-${seconds}.mov`);
+    const data = Buffer.from(await result.blob.arrayBuffer());
+    writeFileSync(path, data);
+    const actual = probe(path);
+    assert.ok(actual.video.frames > 0 && actual.video.frames <= result.videoFrames / 2);
+    assert.ok(actual.audio.frames > 0 && actual.audio.frames <= result.audioFrames / 2);
+    assert.ok(actual.duration <= 20);
+    const packets = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'packet=size', '-of', 'json', path]));
+    const media = parseBoxes(data, 0, data.length).find(b => b.name === 'mdat');
+    assert.equal(media.end - media.payload, packets.packets.reduce((sum, p) => sum + Number(p.size), 0));
+    execFileSync('ffmpeg', ['-v', 'error', '-xerror', '-i', path, '-enc_time_base:v', 'demux', '-f', 'null', '-']);
+  }
+});
+
+test('unsupported codecs cannot reach checkout', { skip: !HAVE_FFMPEG }, async () => {
+  for (const [codec, audio] of [['mpeg4', 'aac'], ['libx264', 'pcm_s16le']]) {
+    const file = encode(codec + '-unsupported.mov', [
+      '-f', 'lavfi', '-i', 'testsrc2=size=160x120:duration=1',
+      '-f', 'lavfi', '-i', 'sine=duration=1', '-c:v', codec, '-c:a', audio,
+    ]);
+    await assert.rejects(preview(asFile(file)), /H.264|AAC/);
+  }
+});
+
+test('a single video frame is never returned as a complete free preview', { skip: !HAVE_FFMPEG }, async () => {
+  const file = encode('one-frame.mp4', [
+    '-f', 'lavfi', '-i', 'testsrc2=size=160x120:rate=25', '-frames:v', '1', '-c:v', 'libx264',
+  ]);
+  await assert.rejects(preview(asFile(file)), /Too few intact video frames/);
+});
+
+test('fragmented MP4 and audio-only files are rejected before preview', { skip: !HAVE_FFMPEG }, async () => {
+  const fragmented = encode('fragmented.mp4', [
+    '-f', 'lavfi', '-i', 'testsrc2=size=160x120:duration=2', '-c:v', 'libx264', '-g', '12',
+    '-movflags', 'frag_keyframe+empty_moov',
+  ]);
+  await assert.rejects(preview(asFile(fragmented)), /multiple media segments/);
+  const audioOnly = encode('audio.mp4', ['-f', 'lavfi', '-i', 'sine=duration=1', '-c:a', 'aac']);
+  await assert.rejects(preview(asFile(audioOnly)), /Audio-only/);
 });

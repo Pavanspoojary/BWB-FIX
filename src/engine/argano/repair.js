@@ -143,7 +143,7 @@ function describe(result) {
 
 /* --- the repair --------------------------------------------------------- */
 
-export async function repair(file, options = {}) {
+async function analyze(file, options) {
   const report = options.onProgress || (() => {});
   report('inspect', 0, 'reading the file structure');
   const diagnosis = options.diagnosis || await diagnose(file);
@@ -151,7 +151,11 @@ export async function repair(file, options = {}) {
 
   const { profile, source } = await chooseProfile(file, diagnosis, options.reference);
   const videoCodec = makeVideoCodec(profile.video);
+  if (!videoCodec) throw new RepairError('A video track is required. Audio-only files are unsupported.');
   const audioCodec = makeAudioCodec(profile.audio);
+  if (profile.audio && !audioCodec) {
+    throw new RepairError('Unsupported audio track. This tool supports AAC audio or silent video.');
+  }
 
   const reader = new FileReader2(file);
 
@@ -172,7 +176,7 @@ export async function repair(file, options = {}) {
   const scan = await scanner.scan(diagnosis.mediaStart, diagnosis.mediaEnd,
     (fraction) => report('scan', fraction, 'finding the frames'));
 
-  if (!scan.video.length && !scan.audioSpans.length) {
+  if (!scan.video.length) {
     throw new RepairError(
       'Nothing in the media read as a frame. Either the codec settings do not match '
       + 'this file, or the media is encrypted.'
@@ -189,6 +193,76 @@ export async function repair(file, options = {}) {
   const shift = layout.mediaOffset - diagnosis.mediaStart;
 
   const built = buildTracks(scan, audio, profile, videoCodec, audioCodec, options.fps, shift);
+  const summary = {
+    name: suggestName(file.name),
+    videoFrames: scan.video.length,
+    audioFrames: audio.frames.length,
+    duration: built.duration,
+    timingModel: built.model,
+    width: profile.video.width,
+    height: profile.video.height,
+    profileSource: source,
+    damage: scan.damage,
+    droppedAudioFrames: audio.dropped,
+    audioNote: audio.note,
+    lostSeconds: lostSeconds(scan, built.duration),
+    reads: reader.reads,
+  };
+  return { report, diagnosis, profile, ftyp, layout, mediaSize, built, summary };
+}
+
+// The public worker only imports this entry point. Repack selected samples
+// into a new mdat so unindexed media cannot leak through the preview Blob.
+export async function preview(file, options = {}) {
+  const { report, diagnosis, profile, ftyp, layout, built, summary } = await analyze(file, options);
+  const video = built.tracks[0];
+  const pieces = [];
+  const tracks = [];
+  let bytes = 0;
+  let limit = Math.min(20, summary.duration / 2);
+  const maxBytes = 64 * 1024 * 1024;
+  for (const track of built.tracks) {
+    let ticks = 0, count = 0;
+    const offsets = [], perChunk = [];
+    const maxSamples = Math.floor(track.sizes.length / 2);
+    for (let i = 0; i < track.chunkOffsets.length && count < maxSamples; i++) {
+      const start = track.chunkOffsets[i] - layout.mediaOffset + diagnosis.mediaStart;
+      const first = count;
+      let length = 0;
+      while (count - first < track.samplesPerChunk[i] && count < maxSamples) {
+        const next = ticks + track.durations[count];
+        if (next > limit * track.timescale || bytes + length + track.sizes[count] > maxBytes) break;
+        ticks = next;
+        length += track.sizes[count++];
+      }
+      if (length) {
+        offsets.push(ftyp.length + 8 + bytes);
+        perChunk.push(count - first);
+        pieces.push(file.slice(start, start + length));
+        bytes += length;
+      }
+      if (count - first < track.samplesPerChunk[i]) break;
+    }
+    if (track === video) {
+      if (!count) throw new RepairError('Too few intact video frames for a partial preview.');
+      limit = ticks / track.timescale;
+    }
+    if (count) tracks.push({
+      ...track, emptyEdit: 0, sizes: track.sizes.slice(0, count), durations: track.durations.slice(0, count),
+      sync: track.sync?.filter(index => index <= count), ctts: track.ctts?.slice(0, count),
+      chunkOffsets: offsets, samplesPerChunk: perChunk,
+    });
+  }
+  const { header, mediaOffset } = planLayout(ftyp, bytes);
+  const moov = buildMoov(tracks, profile);
+  const findings = verifyIndex(mediaOffset + bytes, moov, mediaOffset, bytes, profile);
+  const blob = new Blob([ftyp, header, ...pieces, moov], { type: 'video/quicktime' });
+  report('done', 1, '');
+  return { ...summary, blob, findings, previewDuration: limit };
+}
+
+export async function repair(file, options = {}) {
+  const { report, diagnosis, profile, ftyp, layout, mediaSize, built, summary } = await analyze(file, options);
   const moov = buildMoov(built.tracks, profile);
 
   report('write', 0.5, 'assembling the repaired file');
@@ -204,23 +278,7 @@ export async function repair(file, options = {}) {
                                layout.mediaOffset, mediaSize, profile);
 
   report('done', 1, '');
-  return {
-    blob,
-    name: suggestName(file.name),
-    videoFrames: scan.video.length,
-    audioFrames: audio.frames.length,
-    duration: built.duration,
-    timingModel: built.model,
-    width: profile.video ? profile.video.width : 0,
-    height: profile.video ? profile.video.height : 0,
-    profileSource: source,
-    damage: scan.damage,
-    droppedAudioFrames: audio.dropped,
-    audioNote: audio.note,
-    lostSeconds: lostSeconds(scan, built.duration),
-    findings,
-    reads: reader.reads,
-  };
+  return { ...summary, blob, findings };
 }
 
 function suggestName(name) {
