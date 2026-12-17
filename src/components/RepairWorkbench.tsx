@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DiagnosisResult, RepairResult, VideoRepairClient } from '@/engine/repairClient';
 import { computeFileFingerprint } from '@/lib/fingerprint';
-import { loadPendingRecovery, savePendingRecovery } from '@/lib/recoveryStore';
+import { clearPendingRecovery, loadPendingRecovery, savePendingRecovery } from '@/lib/recoveryStore';
 
 type Stage = 'idle' | 'diagnosing' | 'needs_reference' | 'repairing' | 'recovered' | 'failed';
 
@@ -45,6 +45,8 @@ export function RepairWorkbench() {
   const [unlockNotice, setUnlockNotice] = useState<string>('');
   const [lifetimeKeyInput, setLifetimeKeyInput] = useState('');
   const [showKeyBox, setShowKeyBox] = useState(false);
+  const [previewReady, setPreviewReady] = useState(false);
+  const [restoring, setRestoring] = useState(true);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
 
   const previewUrl = useMemo(() => {
@@ -78,12 +80,14 @@ export function RepairWorkbench() {
         body: JSON.stringify({ licenseKey: savedKey }),
       });
       const data = await res.json();
+      if (!res.ok) throw new Error("License verification unavailable.");
       if (data.valid) {
         setUnlocked(true);
         setUnlockNotice(`Lifetime Unlimited active (${savedKey})`);
         return true;
       }
       localStorage.removeItem(LIFETIME_STORAGE_KEY);
+      window.dispatchEvent(new Event('bwb:license-updated'));
     }
 
     if (fp) {
@@ -95,6 +99,7 @@ export function RepairWorkbench() {
           body: JSON.stringify({ token: savedToken, fingerprint: fp }),
         });
         const data = await res.json();
+        if (!res.ok) throw new Error("License verification unavailable.");
         if (data.valid) {
           setUnlocked(true);
           setUnlockNotice('Single Repair unlocked for this file');
@@ -113,68 +118,63 @@ export function RepairWorkbench() {
     let active = true;
 
     async function hydrate() {
-      let activeFp = fingerprint;
-      if (!activeFp) {
-        const saved = await loadPendingRecovery();
-        if (active && saved?.result?.blob) {
-          activeFp = saved.fingerprint;
-          setBrokenSummary({ name: saved.brokenName, size: saved.brokenSize });
-          setFingerprint(saved.fingerprint);
-          setRepairResult(saved.result);
-          setStage('recovered');
+      const saved = await loadPendingRecovery();
+      if (!active) return;
+      const activeFp = saved?.fingerprint || '';
+      if (saved?.result?.blob) {
+        setBrokenSummary({ name: saved.brokenName, size: saved.brokenSize });
+        setFingerprint(activeFp);
+        setRepairResult(saved.result);
+        setStage('recovered');
+      }
+      await checkStoredUnlock(activeFp);
+      if (!active) return;
+      const params = new URLSearchParams(window.location.search);
+      if (params.has('canceled')) {
+        setErrorMessage('Checkout canceled. Your repair is still available if saved in this browser.');
+        window.history.replaceState({}, '', '/#fix');
+      }
+      const checkout = params.get('checkout');
+      if (!checkout) return;
+      const r = await fetch(`/api/unlock?checkout=${encodeURIComponent(checkout)}`, { cache: 'no-store' });
+      const data = await r.json();
+      if (!active) return;
+      if (!r.ok) {
+        setErrorMessage(data.error || 'Refresh to retry payment verification.');
+        return;
+      }
+      if (data.plan === 'lifetime' && data.licenseKey) {
+        localStorage.setItem(LIFETIME_STORAGE_KEY, data.licenseKey);
+        setUnlocked(true);
+        setUnlockNotice(`Lifetime Unlimited unlocked. Save your key: ${data.licenseKey}`);
+        window.dispatchEvent(new Event('bwb:license-updated'));
+      } else if (data.plan === 'single' && data.token && data.fingerprint) {
+        localStorage.setItem(`${SINGLE_TOKEN_PREFIX}${data.fingerprint}`, data.token);
+        if (data.fingerprint === activeFp) {
+          setUnlocked(true);
+          setUnlockNotice('Payment confirmed. Download your full video below.');
+        } else {
+          setUnlockNotice('Payment confirmed. Select the original video again to restore your repair.');
         }
       }
-
-      if (active) {
-        await checkStoredUnlock(activeFp);
-      }
-
-      const searchParams = new URLSearchParams(window.location.search);
-      const hashQuery = window.location.hash.includes('?')
-        ? window.location.hash.slice(window.location.hash.indexOf('?'))
-        : '';
-      const hashParams = new URLSearchParams(hashQuery);
-      const sessionId = searchParams.get('session_id') || hashParams.get('session_id');
-      const paymentId = searchParams.get('payment_id') || hashParams.get('payment_id');
-
-      if (sessionId || paymentId) {
-        const query = sessionId
-          ? `session_id=${encodeURIComponent(sessionId)}`
-          : `payment_id=${encodeURIComponent(paymentId || '')}`;
-        try {
-          const r = await fetch(`/api/unlock?${query}`);
-          const data = await r.json();
-          if (!active) return;
-
-          if (data.plan === 'lifetime' && data.licenseKey) {
-            localStorage.setItem(LIFETIME_STORAGE_KEY, data.licenseKey);
-            setUnlocked(true);
-            setUnlockNotice(`Lifetime Unlimited unlocked. Save your key: ${data.licenseKey}`);
-            window.dispatchEvent(new Event('bwb:license-updated'));
-            window.history.replaceState({}, '', '/#fix');
-          } else if (data.plan === 'single' && data.token && data.fingerprint) {
-            localStorage.setItem(`${SINGLE_TOKEN_PREFIX}${data.fingerprint}`, data.token);
-            if (!activeFp || data.fingerprint === activeFp) {
-              setUnlocked(true);
-            }
-            setUnlockNotice('Payment confirmed — full video unlocked and ready to download.');
-            window.history.replaceState({}, '', '/#fix');
-          }
-        } catch {
-          // Ignore transient verification errors on mount
-        }
-      }
+      window.history.replaceState({}, '', '/#fix');
     }
 
-    hydrate();
+    hydrate().catch(() => {
+      if (active) setErrorMessage('Could not restore your purchase. Check browser storage and refresh before paying again.');
+    }).finally(() => {
+      if (active) setRestoring(false);
+    });
+    return () => { active = false; };
+  }, [checkStoredUnlock]);
 
+  useEffect(() => {
     const onLicenseUpdated = () => {
-      checkStoredUnlock(fingerprint);
+      checkStoredUnlock(fingerprint).catch(() => setErrorMessage('Refresh to verify your license.'));
     };
     window.addEventListener('bwb:license-updated', onLicenseUpdated);
 
     return () => {
-      active = false;
       window.removeEventListener('bwb:license-updated', onLicenseUpdated);
     };
   }, [checkStoredUnlock, fingerprint]);
@@ -195,6 +195,8 @@ export function RepairWorkbench() {
             });
           },
         });
+        const failure = result.findings.find(item => item.level === 'error');
+        if (failure || !result.videoFrames) throw new Error(failure?.message || 'No video frames recovered.');
         setRepairResult(result);
         setStage('recovered');
         await savePendingRecovery({
@@ -204,20 +206,22 @@ export function RepairWorkbench() {
           result,
           savedAt: Date.now(),
         });
-        await checkStoredUnlock(fp);
       } catch (err) {
         setErrorMessage(err instanceof Error ? err.message : 'Unable to rebuild this video container.');
         setStage('failed');
       }
     },
-    [checkStoredUnlock, getClient]
+    [getClient]
   );
 
   const handleBrokenFile = useCallback(
     async (file: File) => {
+      if (restoring || stage === 'diagnosing' || stage === 'repairing' || checkoutBusy) return;
+      setUnlocked(false);
       setBrokenFile(file);
       setBrokenSummary({ name: file.name, size: file.size });
       setReferenceFile(null);
+      setPreviewReady(false);
       setRepairResult(null);
       setErrorMessage('');
       setUnlockNotice('');
@@ -225,6 +229,7 @@ export function RepairWorkbench() {
       setProgress({ fraction: 0.1, detail: 'Inspecting container structure...' });
 
       try {
+        await clearPendingRecovery();
         const [diag, fp] = await Promise.all([
           getClient().diagnose(file),
           computeFileFingerprint(file),
@@ -250,7 +255,7 @@ export function RepairWorkbench() {
         setStage('failed');
       }
     },
-    [checkStoredUnlock, getClient, runRepair]
+    [checkStoredUnlock, getClient, runRepair, stage, checkoutBusy, restoring]
   );
 
   const handleReferenceFile = async (refFile: File) => {
@@ -283,9 +288,7 @@ export function RepairWorkbench() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           plan,
-          fingerprint,
-          fileName: brokenFile?.name,
-          returnPath: '/#fix',
+          fingerprint: plan === 'single' ? fingerprint : undefined,
         }),
       });
       const data = await res.json();
@@ -293,15 +296,16 @@ export function RepairWorkbench() {
         throw new Error(data.error || 'Checkout failed');
       }
 
-      if ((data.mode === 'dodo' || data.mode === 'stripe') && data.url) {
+      if (data.mode === 'dodo' && data.url) {
         if (repairResult && fingerprint) {
-          await savePendingRecovery({
+          const saved = await savePendingRecovery({
             fingerprint,
             brokenName: brokenSummary?.name || brokenFile?.name || repairResult.name,
             brokenSize: brokenSummary?.size || brokenFile?.size || repairResult.blob.size,
             result: repairResult,
             savedAt: Date.now(),
           });
+          if (!saved && !window.confirm('Browser storage is full or unavailable. You will need to select the same files again after payment. Continue?')) return;
         }
         window.location.href = data.url;
         return;
@@ -334,12 +338,15 @@ export function RepairWorkbench() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ licenseKey: trimmed }),
     });
+    if (!res.ok) throw new Error('License verification unavailable.');
     const data = await res.json();
     if (data.valid) {
       localStorage.setItem(LIFETIME_STORAGE_KEY, trimmed.toUpperCase());
       setUnlocked(true);
       setUnlockNotice(`Lifetime Unlimited active (${trimmed.toUpperCase()})`);
+      setErrorMessage('');
       setShowKeyBox(false);
+      window.dispatchEvent(new Event('bwb:license-updated'));
     } else {
       setErrorMessage('Invalid Lifetime Unlimited license key.');
     }
@@ -410,6 +417,7 @@ export function RepairWorkbench() {
           hidden
           onChange={(e) => {
             const f = e.target.files?.[0];
+            e.target.value = "";
             if (f) handleBrokenFile(f);
           }}
         />
@@ -533,6 +541,11 @@ export function RepairWorkbench() {
                 playsInline
                 controlsList="nodownload"
                 onContextMenu={(e) => e.preventDefault()}
+                onLoadedData={() => setPreviewReady(true)}
+                onError={() => {
+                  setPreviewReady(false);
+                  setErrorMessage('Preview unavailable. Try another browser with support for this video codec.');
+                }}
                 onTimeUpdate={handleTimeUpdate}
               />
               {!unlocked && (
@@ -585,6 +598,19 @@ export function RepairWorkbench() {
           <strong>No charge</strong>
         </div>
 
+        {restoring && <p role="status">Checking saved repairs and purchases…</p>}
+        {stage !== 'failed' && errorMessage && <div role="alert" className="alert alert-err">{errorMessage}</div>}
+        {repairResult && (repairResult.damage.length > 0 || repairResult.droppedAudioFrames > 0 || !repairResult.audioFrames) && (
+          <p role="status">{!repairResult.audioFrames ? 'No audio recovered. ' : ''}
+            {repairResult.damage.length > 0 || repairResult.droppedAudioFrames > 0 ? 'Some media could not be recovered. ' : ''}
+            Check playback before paying.</p>
+        )}
+        {repairResult && <button type="button" className="btn btn-ghost btn-sm" onClick={async () => {
+          await clearPendingRecovery();
+          window.history.replaceState({}, '', '/#fix');
+          window.location.reload();
+        }}>Remove saved video</button>}
+
         {unlockNotice && (
           <div className="alert alert-ok" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <span>{unlockNotice}</span>
@@ -593,8 +619,8 @@ export function RepairWorkbench() {
                 type="button"
                 style={{ background: 'none', border: 0, color: 'inherit', textDecoration: 'underline', cursor: 'pointer', fontWeight: 700, fontSize: '0.84rem' }}
                 onClick={() => {
-                  localStorage.removeItem(LIFETIME_STORAGE_KEY);
-                  if (fingerprint) localStorage.removeItem(`${SINGLE_TOKEN_PREFIX}${fingerprint}`);
+                  if (localStorage.getItem(LIFETIME_STORAGE_KEY)) localStorage.removeItem(LIFETIME_STORAGE_KEY);
+                  else if (fingerprint) localStorage.removeItem(`${SINGLE_TOKEN_PREFIX}${fingerprint}`);
                   setUnlocked(false);
                   setUnlockNotice('');
                   window.dispatchEvent(new Event('bwb:license-updated'));
@@ -623,7 +649,7 @@ export function RepairWorkbench() {
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={stage !== 'recovered' || checkoutBusy}
+                disabled={stage !== 'recovered' || !previewReady || restoring || checkoutBusy}
                 onClick={() => handleCheckout('single')}
               >
                 {checkoutBusy ? 'Starting checkout...' : 'Unlock & download — $2.99'}
@@ -632,7 +658,7 @@ export function RepairWorkbench() {
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
-                  disabled={checkoutBusy}
+                  disabled={restoring || checkoutBusy}
                   onClick={() => handleCheckout('lifetime')}
                 >
                   Or get Lifetime Unlimited — $39 (was $99)
@@ -658,7 +684,7 @@ export function RepairWorkbench() {
               value={lifetimeKeyInput}
               onChange={(e) => setLifetimeKeyInput(e.target.value)}
             />
-            <button type="button" className="btn btn-dark btn-sm" onClick={handleActivateKey}>
+            <button type="button" className="btn btn-dark btn-sm" onClick={() => handleActivateKey().catch(() => setErrorMessage('Could not verify your key. Try again.'))}>
               Activate key
             </button>
           </div>

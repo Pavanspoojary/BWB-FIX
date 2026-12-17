@@ -18,8 +18,10 @@ export function PricingSection() {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    const saved = localStorage.getItem('bwb.lifetimeKey');
-    if (saved) setIssuedKey(saved);
+    const sync = () => setIssuedKey(localStorage.getItem('bwb.lifetimeKey') || '');
+    sync();
+    window.addEventListener('bwb:license-updated', sync);
+    return () => window.removeEventListener('bwb:license-updated', sync);
   }, []);
 
   const handleBuyLifetime = async () => {
@@ -29,11 +31,11 @@ export function PricingSection() {
       const res = await fetch('/api/checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ plan: 'lifetime', returnPath: '/#fix' }),
+        body: JSON.stringify({ plan: 'lifetime' }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Checkout failed');
-      if ((data.mode === 'dodo' || data.mode === 'stripe') && data.url) {
+      if (data.mode === 'dodo' && data.url) {
         window.location.href = data.url;
         return;
       }
@@ -105,7 +107,7 @@ export function PricingSection() {
               type="button"
               className="btn btn-primary"
               style={{ width: '100%' }}
-              disabled={busy}
+              disabled={busy || !!issuedKey}
               onClick={handleBuyLifetime}
             >
               {busy ? 'Starting checkout...' : 'Get Lifetime Unlimited — $39'}

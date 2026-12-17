@@ -20,8 +20,35 @@ export const PRICING = {
 
 export type PlanTier = keyof typeof PRICING;
 
+export function signingConfigured(): boolean {
+  const secret = process.env.BWB_SIGNING_SECRET;
+  return !!secret && secret.length >= 32 && secret !== 'change-this-to-a-long-random-secret-in-production'
+    && secret !== 'bwb-dev-local-signing-secret-do-not-use-in-prod';
+}
+
+export function paidPlan(payment: {
+  status?: string | null;
+  refund_status?: string | null;
+  metadata: Record<string, unknown>;
+  product_cart?: { product_id: string; quantity: number }[] | null;
+}, single?: string, lifetime?: string): PlanTier | null {
+  if (!single || !lifetime || single === lifetime || payment.status !== 'succeeded' || payment.refund_status) return null;
+  const cart = payment.product_cart;
+  if (cart?.length !== 1 || cart[0].quantity !== 1) return null;
+  const { plan, fingerprint } = payment.metadata;
+  if (plan === 'lifetime' && cart[0].product_id === lifetime) return plan;
+  if (plan === 'single' && cart[0].product_id === single &&
+      typeof fingerprint === 'string' && /^[a-f0-9]{64}$/.test(fingerprint)) return plan;
+  return null;
+}
+
 function getSigningSecret(): string {
-  return process.env.BWB_SIGNING_SECRET || 'bwb-dev-local-signing-secret-do-not-use-in-prod';
+  if (process.env.NODE_ENV === 'production' && !signingConfigured()) throw new Error('Signing unavailable');
+  if (process.env.DODO_PAYMENTS_ENVIRONMENT === 'test_mode' || !process.env.DODO_PAYMENTS_API_KEY) {
+    return 'test:' + (process.env.BWB_SIGNING_SECRET || 'local');
+  }
+  if (!signingConfigured()) throw new Error('Signing unavailable');
+  return process.env.BWB_SIGNING_SECRET!;
 }
 
 function hmacHex(payload: string): string {
@@ -38,8 +65,8 @@ function constantTimeMatch(a: string, b: string): boolean {
 /**
  * Issues a signed 7-day unlock token bound to a specific video file fingerprint.
  */
-export function signSingleUnlockToken(fingerprint: string, ttlDays = 7): string {
-  const exp = Date.now() + ttlDays * 24 * 60 * 60 * 1000;
+export function signSingleUnlockToken(fingerprint: string, ttlDays = 7, issuedAt = Date.now()): string {
+  const exp = issuedAt + ttlDays * 24 * 60 * 60 * 1000;
   const payload = Buffer.from(JSON.stringify({ type: 'single', fp: fingerprint, exp })).toString('base64url');
   const sig = hmacHex(payload).slice(0, 32);
   return `${payload}.${sig}`;

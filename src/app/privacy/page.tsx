@@ -13,6 +13,12 @@ export default function PrivacyPage() {
             byte size is sent to verify your unlock token. No video or audio frames are ever transmitted.
           </p>
           <p>
+            Your browser stores the most recent repaired video and its name locally to restore it after checkout.
+            Choose “Remove saved video” to delete it. The app also clears it when you choose a new file or
+            reopen the tool more than 24 hours after saving. Unlock tokens and keys stay in browser storage
+            until cleared or found invalid.
+          </p>
+          <p>
             Payments are processed securely via Dodo Payments. BWB Repair does not store card numbers on its servers.
           </p>
         </div>

@@ -1,54 +1,42 @@
 import { NextRequest, NextResponse } from 'next/server';
 import DodoPayments from 'dodopayments';
-import { issueLifetimeLicenseKey, signSingleUnlockToken } from '@/lib/licensing';
+import { issueLifetimeLicenseKey, signSingleUnlockToken, signingConfigured, paidPlan } from '@/lib/licensing';
 
 export async function GET(req: NextRequest) {
-  const sessionId = req.nextUrl.searchParams.get('session_id')?.trim();
-  const paymentIdParam = req.nextUrl.searchParams.get('payment_id')?.trim();
-
-  if (!sessionId && !paymentIdParam) {
-    return NextResponse.json({ error: 'Missing session_id or payment_id' }, { status: 400 });
+  const checkout = req.nextUrl.searchParams.get('checkout');
+  const sessionId = checkout && /^[a-f0-9-]{36}$/.test(checkout)
+    ? req.cookies.get(`bwb-${checkout}`)?.value : undefined;
+  if (!sessionId || !/^[a-zA-Z0-9_-]+$/.test(sessionId)) {
+    return NextResponse.json({ error: 'Reopen the checkout return link in the original browser.' }, { status: 400 });
   }
-
   const apiKey = process.env.DODO_PAYMENTS_API_KEY;
-  if (!apiKey) {
-    return NextResponse.json({ error: 'Dodo Payments is not configured on this server' }, { status: 503 });
+  const environment = process.env.DODO_PAYMENTS_ENVIRONMENT;
+  if (!apiKey || !signingConfigured() || (environment !== 'test_mode' && environment !== 'live_mode')) {
+    return NextResponse.json({ error: 'Payment verification unavailable.' }, { status: 503 });
   }
-
-  const environment =
-    process.env.DODO_PAYMENTS_ENVIRONMENT === 'live_mode' ? 'live_mode' : 'test_mode';
-
-  const dodo = new DodoPayments({
-    bearerToken: apiKey,
-    environment,
-  });
-
-  let resolvedPaymentId = paymentIdParam || '';
-  if (sessionId) {
-    const status = await dodo.checkoutSessions.retrieve(sessionId);
-    if (status.payment_status !== 'succeeded' || !status.payment_id) {
-      return NextResponse.json({ error: 'Payment not completed' }, { status: 402 });
+  const headers = { 'Cache-Control': 'private, no-store' };
+  try {
+    const dodo = new DodoPayments({ bearerToken: apiKey, environment });
+    const session = await dodo.checkoutSessions.retrieve(sessionId);
+    if (session.payment_status !== 'succeeded' || !session.payment_id) {
+      return NextResponse.json({ error: 'Payment not confirmed. Refresh to check again before paying again.' }, { status: 402 });
     }
-    resolvedPaymentId = status.payment_id;
+    const payment = await dodo.payments.retrieve(session.payment_id);
+    const plan = paidPlan(payment, process.env.DODO_PRODUCT_SINGLE_ID, process.env.DODO_PRODUCT_LIFETIME_ID);
+    if (!plan || payment.payment_id !== session.payment_id || (payment.checkout_session_id && payment.checkout_session_id !== sessionId)) {
+      return NextResponse.json({ error: 'Could not verify this purchase.' }, { status: 403 });
+    }
+    if (plan === 'lifetime') {
+      return NextResponse.json({ ok: true, plan, licenseKey: issueLifetimeLicenseKey(payment.payment_id) }, { headers });
+    }
+    const fingerprint = String(payment.metadata.fingerprint);
+    const purchased = Date.parse(payment.created_at);
+    if (!Number.isFinite(purchased) || purchased + 7 * 86400000 <= Date.now()) {
+      return NextResponse.json({ error: 'Single repair access expired.' }, { status: 410 });
+    }
+    const token = signSingleUnlockToken(fingerprint, 7, purchased);
+    return NextResponse.json({ ok: true, plan, fingerprint, token }, { headers });
+  } catch {
+    return NextResponse.json({ error: 'Could not reach Dodo. Refresh to retry verification.' }, { status: 502 });
   }
-
-  const payment = await dodo.payments.retrieve(resolvedPaymentId);
-  if (payment.status !== 'succeeded') {
-    return NextResponse.json({ error: 'Payment not completed' }, { status: 402 });
-  }
-
-  const plan = payment.metadata?.plan === 'lifetime' ? 'lifetime' : 'single';
-  if (plan === 'lifetime') {
-    const licenseKey = issueLifetimeLicenseKey(payment.payment_id);
-    return NextResponse.json({ ok: true, plan: 'lifetime', licenseKey });
-  }
-
-  const fingerprint =
-    typeof payment.metadata?.fingerprint === 'string' ? payment.metadata.fingerprint : '';
-  if (!fingerprint) {
-    return NextResponse.json({ error: 'Missing file fingerprint in payment metadata' }, { status: 400 });
-  }
-
-  const token = signSingleUnlockToken(fingerprint);
-  return NextResponse.json({ ok: true, plan: 'single', fingerprint, token });
 }

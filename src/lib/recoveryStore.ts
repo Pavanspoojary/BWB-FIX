@@ -26,19 +26,23 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
-export async function savePendingRecovery(data: SavedRecovery): Promise<void> {
-  if (typeof indexedDB === 'undefined') return;
+export async function savePendingRecovery(data: SavedRecovery): Promise<boolean> {
+  if (typeof indexedDB === 'undefined') return false;
+  let db: IDBDatabase | undefined;
   try {
-    const db = await openDb();
+    const connection = await openDb();
+    db = connection;
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const tx = connection.transaction(STORE_NAME, 'readwrite');
       tx.objectStore(STORE_NAME).put(data, RECORD_KEY);
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.onabort = tx.onerror = () => reject(tx.error);
     });
-    db.close();
+    return true;
   } catch {
-    // Ignore quota errors on very large multi-GB files
+    return false;
+  } finally {
+    db?.close();
   }
 }
 
@@ -53,6 +57,10 @@ export async function loadPendingRecovery(): Promise<SavedRecovery | null> {
       req.onerror = () => reject(req.error);
     });
     db.close();
+    if (record && Date.now() - record.savedAt > 86400000) {
+      await clearPendingRecovery();
+      return null;
+    }
     return record;
   } catch {
     return null;
@@ -67,7 +75,7 @@ export async function clearPendingRecovery(): Promise<void> {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       tx.objectStore(STORE_NAME).delete(RECORD_KEY);
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.onabort = tx.onerror = () => reject(tx.error);
     });
     db.close();
   } catch {

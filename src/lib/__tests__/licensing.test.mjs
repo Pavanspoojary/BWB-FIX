@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   signSingleUnlockToken,
+  paidPlan,
   verifySingleUnlockToken,
   issueLifetimeLicenseKey,
   verifyLifetimeLicenseKey,
@@ -27,4 +28,25 @@ test('lifetime license key issues valid format and rejects tampering', () => {
   assert.equal(verifyLifetimeLicenseKey(key), true);
   assert.equal(verifyLifetimeLicenseKey(key.toLowerCase()), true);
   assert.equal(verifyLifetimeLicenseKey('BWB-LIFE-00000000-000000000000'), false);
+});
+
+test('Dodo unlock requires the matching paid product, quantity and file', () => {
+  const payment = {
+    status: 'succeeded',
+    metadata: { plan: 'single', fingerprint: 'a'.repeat(64) },
+    product_cart: [{ product_id: 'one', quantity: 1 }],
+  };
+  const plan = overrides => paidPlan({ ...payment, ...overrides }, 'one', 'life');
+  assert.equal(plan({}), 'single');
+  assert.equal(plan({ metadata: { plan: 'lifetime' }, product_cart: [{ product_id: 'life', quantity: 1 }] }), 'lifetime');
+  for (const invalid of [
+    { status: 'processing' }, { status: 'failed' }, { refund_status: 'full' },
+    { metadata: { plan: 'lifetime' } }, { metadata: { plan: 'single' } },
+    { product_cart: [] }, { product_cart: [{ product_id: 'one', quantity: 2 }] },
+  ]) assert.equal(plan(invalid), null);
+});
+
+test('reopening checkout cannot restart the seven day window', () => {
+  const fp = 'a'.repeat(64);
+  assert.equal(verifySingleUnlockToken(signSingleUnlockToken(fp, 7, Date.now() - 8 * 86400000), fp), false);
 });
