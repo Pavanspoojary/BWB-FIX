@@ -12,15 +12,18 @@
     "test": "npm run test:engine && npm run test:licensing"
   },
   "dependencies": {
+    "dodopayments": "^2.66.0",
     "next": "^15.3.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0",
-    "stripe": "^18.1.0"
+    "react-dom": "^19.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "typescript": "^5.8.0"
+  },
+  "overrides": {
+    "postcss": "8.5.35"
   }
 }

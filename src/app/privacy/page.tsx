@@ -13,7 +13,7 @@ export default function PrivacyPage() {
             byte size is sent to verify your unlock token. No video or audio frames are ever transmitted.
           </p>
           <p>
-            Payments are processed securely via Stripe. BWB Repair does not store card numbers on its servers.
+            Payments are processed securely via Dodo Payments. BWB Repair does not store card numbers on its servers.
           </p>
         </div>
       </div>

@@ -33,7 +33,7 @@ export function PricingSection() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Checkout failed');
-      if (data.mode === 'stripe' && data.url) {
+      if ((data.mode === 'dodo' || data.mode === 'stripe') && data.url) {
         window.location.href = data.url;
         return;
       }

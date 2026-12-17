@@ -117,8 +117,12 @@ export function RepairWorkbench() {
 
     const params = new URLSearchParams(window.location.search);
     const sessionId = params.get('session_id');
-    if (sessionId) {
-      fetch(`/api/unlock?session_id=${encodeURIComponent(sessionId)}`)
+    const paymentId = params.get('payment_id');
+    if (sessionId || paymentId) {
+      const query = sessionId
+        ? `session_id=${encodeURIComponent(sessionId)}`
+        : `payment_id=${encodeURIComponent(paymentId || '')}`;
+      fetch(`/api/unlock?${query}`)
         .then((r) => r.json())
         .then((data) => {
           if (data.plan === 'lifetime' && data.licenseKey) {
@@ -249,7 +253,7 @@ export function RepairWorkbench() {
         throw new Error(data.error || 'Checkout failed');
       }
 
-      if (data.mode === 'stripe' && data.url) {
+      if ((data.mode === 'dodo' || data.mode === 'stripe') && data.url) {
         window.location.href = data.url;
         return;
       }

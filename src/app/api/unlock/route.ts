@@ -1,34 +1,52 @@
 import { NextRequest, NextResponse } from 'next/server';
-import Stripe from 'stripe';
+import DodoPayments from 'dodopayments';
 import { issueLifetimeLicenseKey, signSingleUnlockToken } from '@/lib/licensing';
 
 export async function GET(req: NextRequest) {
   const sessionId = req.nextUrl.searchParams.get('session_id')?.trim();
-  if (!sessionId) {
-    return NextResponse.json({ error: 'Missing session_id' }, { status: 400 });
+  const paymentIdParam = req.nextUrl.searchParams.get('payment_id')?.trim();
+
+  if (!sessionId && !paymentIdParam) {
+    return NextResponse.json({ error: 'Missing session_id or payment_id' }, { status: 400 });
   }
 
-  const stripeKey = process.env.STRIPE_SECRET_KEY;
-  if (!stripeKey) {
-    return NextResponse.json({ error: 'Stripe is not configured on this server' }, { status: 503 });
+  const apiKey = process.env.DODO_PAYMENTS_API_KEY;
+  if (!apiKey) {
+    return NextResponse.json({ error: 'Dodo Payments is not configured on this server' }, { status: 503 });
   }
 
-  const stripe = new Stripe(stripeKey);
-  const session = await stripe.checkout.sessions.retrieve(sessionId);
+  const environment =
+    process.env.DODO_PAYMENTS_ENVIRONMENT === 'live_mode' ? 'live_mode' : 'test_mode';
 
-  if (session.payment_status !== 'paid') {
+  const dodo = new DodoPayments({
+    bearerToken: apiKey,
+    environment,
+  });
+
+  let resolvedPaymentId = paymentIdParam || '';
+  if (sessionId) {
+    const status = await dodo.checkoutSessions.retrieve(sessionId);
+    if (status.payment_status !== 'succeeded' || !status.payment_id) {
+      return NextResponse.json({ error: 'Payment not completed' }, { status: 402 });
+    }
+    resolvedPaymentId = status.payment_id;
+  }
+
+  const payment = await dodo.payments.retrieve(resolvedPaymentId);
+  if (payment.status !== 'succeeded') {
     return NextResponse.json({ error: 'Payment not completed' }, { status: 402 });
   }
 
-  const plan = session.metadata?.plan === 'lifetime' ? 'lifetime' : 'single';
+  const plan = payment.metadata?.plan === 'lifetime' ? 'lifetime' : 'single';
   if (plan === 'lifetime') {
-    const licenseKey = issueLifetimeLicenseKey(session.id);
+    const licenseKey = issueLifetimeLicenseKey(payment.payment_id);
     return NextResponse.json({ ok: true, plan: 'lifetime', licenseKey });
   }
 
-  const fingerprint = session.metadata?.fingerprint || '';
+  const fingerprint =
+    typeof payment.metadata?.fingerprint === 'string' ? payment.metadata.fingerprint : '';
   if (!fingerprint) {
-    return NextResponse.json({ error: 'Missing file fingerprint in session metadata' }, { status: 400 });
+    return NextResponse.json({ error: 'Missing file fingerprint in payment metadata' }, { status: 400 });
   }
 
   const token = signSingleUnlockToken(fingerprint);

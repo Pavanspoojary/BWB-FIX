@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import Stripe from 'stripe';
-import { PRICING, PlanTier, signSingleUnlockToken, issueLifetimeLicenseKey } from '@/lib/licensing';
+import DodoPayments from 'dodopayments';
+import { PlanTier, issueLifetimeLicenseKey, signSingleUnlockToken } from '@/lib/licensing';
 
 interface CheckoutBody {
   plan?: PlanTier;
@@ -27,11 +27,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Valid file fingerprint required for single repair' }, { status: 400 });
   }
 
-  const origin = req.nextUrl.origin || process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
-  const stripeKey = process.env.STRIPE_SECRET_KEY;
+  const apiKey = process.env.DODO_PAYMENTS_API_KEY;
+  const productId =
+    plan === 'lifetime'
+      ? process.env.DODO_PRODUCT_LIFETIME_ID
+      : process.env.DODO_PRODUCT_SINGLE_ID;
 
-  // Local test/demo mode when Stripe API key is not configured
-  if (!stripeKey) {
+  // Local test/demo mode when Dodo Payments keys or product IDs are not configured
+  if (!apiKey || !productId) {
     if (plan === 'single') {
       const token = signSingleUnlockToken(fingerprint);
       return NextResponse.json({
@@ -39,7 +42,7 @@ export async function POST(req: NextRequest) {
         plan,
         token,
         fingerprint,
-        message: 'Demo checkout completed (set STRIPE_SECRET_KEY for live Stripe payments).',
+        message: 'Demo checkout completed (set DODO_PAYMENTS_API_KEY and Dodo product IDs for live payments).',
       });
     }
     const licenseKey = issueLifetimeLicenseKey();
@@ -47,43 +50,35 @@ export async function POST(req: NextRequest) {
       mode: 'demo',
       plan,
       licenseKey,
-      message: 'Demo checkout completed (set STRIPE_SECRET_KEY for live Stripe payments).',
+      message: 'Demo checkout completed (set DODO_PAYMENTS_API_KEY and Dodo product IDs for live payments).',
     });
   }
 
-  const stripe = new Stripe(stripeKey);
-  const tier = PRICING[plan];
+  const environment =
+    process.env.DODO_PAYMENTS_ENVIRONMENT === 'live_mode' ? 'live_mode' : 'test_mode';
+
+  const dodo = new DodoPayments({
+    bearerToken: apiKey,
+    environment,
+  });
+
+  const origin = req.nextUrl.origin || process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
   const separator = returnPath.includes('?') ? '&' : '?';
 
-  const session = await stripe.checkout.sessions.create({
-    mode: 'payment',
-    line_items: [
-      {
-        price_data: {
-          currency: 'usd',
-          unit_amount: tier.amountCents,
-          product_data: {
-            name: `BWB Repair — ${tier.name}`,
-            description:
-              plan === 'single'
-                ? `Original-quality local video recovery${body.fileName ? ` (${body.fileName})` : ''}`
-                : 'Unlimited local video repairs, all supported formats, future engine updates',
-          },
-        },
-        quantity: 1,
-      },
-    ],
+  const session = await dodo.checkoutSessions.create({
+    product_cart: [{ product_id: productId, quantity: 1 }],
+    return_url: `${origin}${returnPath}${separator}session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${origin}${returnPath}${separator}canceled=1`,
     metadata: {
       plan,
       fingerprint,
+      fileName: body.fileName || '',
     },
-    success_url: `${origin}${returnPath}${separator}session_id={CHECKOUT_SESSION_ID}`,
-    cancel_url: `${origin}${returnPath}${separator}canceled=1`,
   });
 
   return NextResponse.json({
-    mode: 'stripe',
-    url: session.url,
-    sessionId: session.id,
+    mode: 'dodo',
+    url: session.checkout_url,
+    sessionId: session.session_id,
   });
 }
