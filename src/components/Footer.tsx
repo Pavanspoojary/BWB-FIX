@@ -12,6 +12,7 @@ export function Footer() {
             <Link href="/faq">FAQ</Link>
             <Link href="/privacy">Privacy</Link>
             <Link href="/terms">Terms</Link>
+            <a href="/argano-license.txt">Argano MIT license</a>
           </div>
         </div>
       </div>
